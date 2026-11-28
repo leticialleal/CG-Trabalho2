@@ -1,17 +1,52 @@
 export default /* wgsl */ `
+struct Light {
+  position : vec4f,
+  ambient : vec4f,
+  diffuse : vec4f,
+  specular : vec4f,
+};
+
+struct Material {
+  ambient : vec4f,
+  diffuse : vec4f,
+  specular : vec4f,
+  shininess : vec4f,
+};
+
 struct Uniforms {
   model : mat4x4f,
   view : mat4x4f,
   projection : mat4x4f,
   normalMatrix : mat4x4f,
-  lightPosition : vec4f,
-  ambient : vec4f,
-  diffuse : vec4f,
-  specular : vec4f,
-  lightParams : vec4f,
+  lights : array<Light, 2>,
+  material : Material,
 };
 
 @group(0) @binding(0) var<uniform> uniforms : Uniforms;
+
+fn phong(base : vec3f, viewPosition : vec3f, viewNormal : vec3f) -> vec3f {
+  let normal = normalize(viewNormal);
+  let cameraDir = normalize(-viewPosition);
+  let material = uniforms.material;
+
+  var result = vec3f(0.0);
+  for (var i = 0; i < 2; i++) {
+    let light = uniforms.lights[i];
+    let lightPosition = (uniforms.view * light.position).xyz;
+    let lightDir = normalize(lightPosition - viewPosition);
+
+    let diffuseFactor = max(0.0, dot(normal, lightDir));
+    let reflectDir = reflect(-lightDir, normal);
+    let specularFactor = pow(max(0.0, dot(reflectDir, cameraDir)), material.shininess.x);
+
+    result += material.ambient.rgb * light.ambient.rgb * base;
+    result += diffuseFactor * material.diffuse.rgb * light.diffuse.rgb * base;
+    if (diffuseFactor > 0.0) {
+      result += specularFactor * material.specular.rgb * light.specular.rgb;
+    }
+  }
+  return min(result, vec3f(1.0));
+}
 
 @fragment
 fn main(
@@ -19,22 +54,6 @@ fn main(
   @location(1) viewPosition : vec3f,
   @location(2) viewNormal : vec3f,
 ) -> @location(0) vec4f {
-  let normal = normalize(viewNormal);
-  let viewLightPosition = uniforms.view * uniforms.lightPosition;
-  let lightDir = normalize(viewLightPosition.xyz - viewPosition);
-  let cameraDir = normalize(-viewPosition);
-
-  let diffuseFactor = max(0.0, dot(lightDir, normal));
-  let halfVector = normalize(lightDir + cameraDir);
-  let specularFactor = pow(max(0.0, dot(halfVector, normal)), uniforms.lightParams.x);
-
-  // Ambient and diffuse light retain the material color; highlights stay white.
-  let ambientColor = uniforms.ambient.a * uniforms.ambient.rgb * color.rgb;
-  let diffuseColor = diffuseFactor * uniforms.diffuse.a * uniforms.diffuse.rgb * color.rgb;
-  let specularColor = select(vec3f(0.0),
-    specularFactor * uniforms.specular.a * uniforms.specular.rgb, diffuseFactor > 0.0);
-  let litColor = ambientColor + diffuseColor + specularColor;
-
-  return vec4f(litColor, 1.0);
+  return vec4f(phong(color.rgb, viewPosition, viewNormal), 1.0);
 }
 `;

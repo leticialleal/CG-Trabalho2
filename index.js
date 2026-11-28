@@ -23,6 +23,31 @@ import { createTableMesh } from "./lib/table-mesh.js";
 const FLOOR_Y = 0;
 const FLOOR_SIZE = 16;
 const FLOOR_REPEAT = 4;
+const UNIFORM_FLOATS = 112;
+const LIGHT_OFFSET = 64;
+const LIGHT_STRIDE = 16;
+const MATERIAL_OFFSET = 96;
+
+const MATERIALS = {
+  table: {
+    ka: [0.7, 0.7, 0.7],
+    kd: [0.9, 0.9, 0.9],
+    ks: [0.15, 0.15, 0.15],
+    shininess: 24,
+  },
+  bunny: {
+    ka: [0.7, 0.7, 0.7],
+    kd: [0.9, 0.9, 0.9],
+    ks: [0.25, 0.25, 0.25],
+    shininess: 48,
+  },
+  floor: {
+    ka: [0.7, 0.7, 0.7],
+    kd: [0.9, 0.9, 0.9],
+    ks: [0.1, 0.1, 0.1],
+    shininess: 16,
+  },
+};
 
 function createBunnyGeometry(coords, indices, color) {
   const heds = new HalfEdgeDS();
@@ -43,6 +68,12 @@ function createTableGeometry(color) {
   return { positions, colors, normals, indices };
 }
 
+/**
+ * Floor: horizontal quad (normal +y), centered at the origin in x/z, at height y = 0
+ * (the model matrix places it at FLOOR_Y). The texture coordinates go from 0 to `repeat`
+ * instead of 0 to 1, so with the sampler in 'repeat' mode the pattern shows up
+ * `repeat` x `repeat` times. Counter-clockwise seen from above; v is flipped (WebGPU).
+ */
 function createFloorGeometry(size, repeat) {
   const half = size / 2;
 
@@ -75,8 +106,17 @@ function createFloorGeometry(size, repeat) {
 }
 
 class Mesh {
-  constructor(gpu, program, position, scale, geometry, texture = null) {
+  constructor(
+    gpu,
+    program,
+    position,
+    scale,
+    geometry,
+    material,
+    texture = null,
+  ) {
     this.position = position;
+    this.material = material;
     this.scale = scale;
     this.program = program;
     this.shape = gpu.createShape({
@@ -92,10 +132,9 @@ class Mesh {
 
     if (texture) {
       this.uniform = {
-        data: new Float32Array(84),
-        buffer: gpu.createUniformBuffer(new Float32Array(84)),
+        data: new Float32Array(UNIFORM_FLOATS),
+        buffer: gpu.createUniformBuffer(new Float32Array(UNIFORM_FLOATS)),
       };
-
       this.sampler = gpu.createSampler({
         addressModeU: "repeat",
         addressModeV: "repeat",
@@ -109,7 +148,10 @@ class Mesh {
         { binding: 2, resource: texture.createView() },
       ]);
     } else {
-      this.uniform = gpu.createUniform(program, new Float32Array(84));
+      this.uniform = gpu.createUniform(
+        program,
+        new Float32Array(UNIFORM_FLOATS),
+      );
       this.bindGroup = this.uniform.bindGroup;
     }
   }
@@ -120,7 +162,7 @@ class Mesh {
     return multiplyMat4(translate, scale);
   }
 
-  updateUniform(model, view, projection, light) {
+  updateUniform(model, view, projection, lights) {
     const modelView = multiplyMat4(view, model);
     const normalMatrix = createNormalMat4(modelView);
 
@@ -128,17 +170,26 @@ class Mesh {
     this.uniform.data.set(view, 16);
     this.uniform.data.set(projection, 32);
     this.uniform.data.set(normalMatrix, 48);
-    this.uniform.data.set(light.position, 64);
-    this.uniform.data.set(light.ambient, 68);
-    this.uniform.data.set(light.diffuse, 72);
-    this.uniform.data.set(light.specular, 76);
-    this.uniform.data.set(light.params, 80);
+
+    lights.forEach((light, i) => {
+      const base = LIGHT_OFFSET + i * LIGHT_STRIDE;
+      this.uniform.data.set(light.position, base);
+      this.uniform.data.set(light.ambient, base + 4);
+      this.uniform.data.set(light.diffuse, base + 8);
+      this.uniform.data.set(light.specular, base + 12);
+    });
+
+    const { ka, kd, ks, shininess } = this.material;
+    this.uniform.data.set([...ka, 0], MATERIAL_OFFSET);
+    this.uniform.data.set([...kd, 0], MATERIAL_OFFSET + 4);
+    this.uniform.data.set([...ks, 0], MATERIAL_OFFSET + 8);
+    this.uniform.data.set([shininess, 0, 0, 0], MATERIAL_OFFSET + 12);
   }
 
-  draw(gpu, view, projection, light) {
+  draw(gpu, view, projection, lights) {
     const model = this.createModelMatrix();
 
-    this.updateUniform(model, view, projection, light);
+    this.updateUniform(model, view, projection, lights);
     gpu.writeBuffer(this.uniform.buffer, this.uniform.data);
     gpu.draw(this.program, this.shape, [this.bindGroup]);
   }
@@ -146,13 +197,20 @@ class Mesh {
 
 class Scene {
   constructor(gpu, coords, indices, floorTexture) {
-    this.light = {
-      position: [-2, 3, 4, 1],
-      ambient: [1, 1, 1, 0.25],
-      diffuse: [1, 1, 1, 0.75],
-      specular: [1, 1, 1, 0.2],
-      params: [48, 0, 0, 0],
-    };
+    this.lights = [
+      {
+        position: [-2, 3, 4, 1],
+        ambient: [0.1, 0.1, 0.1, 0],
+        diffuse: [0.5, 0.5, 0.5, 0],
+        specular: [1, 1, 1, 0],
+      },
+      {
+        position: [4, 4, 2, 1],
+        ambient: [0.1, 0.1, 0.1, 0],
+        diffuse: [0.5, 0.5, 0.5, 0],
+        specular: [1, 1, 1, 0],
+      },
+    ];
 
     this.program = gpu.createProgram(vertShaderSrc, fragShaderSrc, {
       cullMode: "back",
@@ -209,6 +267,7 @@ class Scene {
         [0, FLOOR_Y, 0],
         1,
         createFloorGeometry(FLOOR_SIZE, FLOOR_REPEAT),
+        MATERIALS.floor,
         floorTexture,
       ),
       new Mesh(
@@ -217,6 +276,7 @@ class Scene {
         [0, 0, 0],
         1,
         createTableGeometry([0.45, 0.85, 1, 1]),
+        MATERIALS.table,
       ),
       new Mesh(
         gpu,
@@ -224,6 +284,7 @@ class Scene {
         [0, TABLE_TOP - bunnyScale * bunnyMinY, 0],
         bunnyScale,
         createBunnyGeometry(coords, indices, [1, 0.81, 0.88, 1]),
+        MATERIALS.bunny,
       ),
     ];
   }
@@ -246,7 +307,7 @@ class Scene {
     const projection = this.createProjectionMatrix();
 
     for (const mesh of this.meshes) {
-      mesh.draw(gpu, view, projection, this.light);
+      mesh.draw(gpu, view, projection, this.lights);
     }
   }
 }

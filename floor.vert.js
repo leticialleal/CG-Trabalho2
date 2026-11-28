@@ -1,14 +1,25 @@
 export default /* wgsl */ `
+struct Light {
+  position : vec4f,
+  ambient : vec4f,
+  diffuse : vec4f,
+  specular : vec4f,
+};
+
+struct Material {
+  ambient : vec4f,
+  diffuse : vec4f,
+  specular : vec4f,
+  shininess : vec4f,
+};
+
 struct Uniforms {
   model : mat4x4f,
   view : mat4x4f,
   projection : mat4x4f,
   normalMatrix : mat4x4f,
-  lightPosition : vec4f,
-  ambient : vec4f,
-  diffuse : vec4f,
-  specular : vec4f,
-  lightParams : vec4f,
+  lights : array<Light, 2>,
+  material : Material,
 };
 
 struct VertexOutput {

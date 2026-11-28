@@ -21,12 +21,18 @@ import {
 import { createTableMesh } from "./lib/table-mesh.js";
 
 const FLOOR_Y = 0;
-const FLOOR_SIZE = 16;
+const FLOOR_SIZE = 32;
 const FLOOR_REPEAT = 4;
 const UNIFORM_FLOATS = 112;
 const LIGHT_OFFSET = 64;
 const LIGHT_STRIDE = 16;
 const MATERIAL_OFFSET = 96;
+const CAMERA_TARGET = [0, 1.5, 0];      
+const CAMERA_DIRECTION = [0, 0.25, 1];  
+const CAMERA_MIN_DISTANCE = 3;
+const CAMERA_MAX_DISTANCE = 14;
+const CAMERA_START_DISTANCE = 6;
+const ZOOM_SPEED = 0.001;
 
 const MATERIALS = {
   table: {
@@ -68,12 +74,6 @@ function createTableGeometry(color) {
   return { positions, colors, normals, indices };
 }
 
-/**
- * Floor: horizontal quad (normal +y), centered at the origin in x/z, at height y = 0
- * (the model matrix places it at FLOOR_Y). The texture coordinates go from 0 to `repeat`
- * instead of 0 to 1, so with the sampler in 'repeat' mode the pattern shows up
- * `repeat` x `repeat` times. Counter-clockwise seen from above; v is flipped (WebGPU).
- */
 function createFloorGeometry(size, repeat) {
   const half = size / 2;
 
@@ -283,23 +283,34 @@ class Scene {
         this.program,
         [0, TABLE_TOP - bunnyScale * bunnyMinY, 0],
         bunnyScale,
-        createBunnyGeometry(coords, indices, [1, 0.81, 0.88, 1]),
+        createBunnyGeometry(coords, indices, [1, 0.95, 0.85, 1]),
         MATERIALS.bunny,
       ),
     ];
+    this.cameraDistance = CAMERA_START_DISTANCE;
+  }
+
+  zoom(deltaY) {
+    this.cameraDistance *= Math.exp(deltaY * ZOOM_SPEED);
+    this.cameraDistance = Math.min(
+      CAMERA_MAX_DISTANCE,
+      Math.max(CAMERA_MIN_DISTANCE, this.cameraDistance),
+    );
   }
 
   createViewMatrix() {
-    const eye = [0, 2.8, 6];
-    const at = [0, 1, 0];
+    const len = Math.hypot(...CAMERA_DIRECTION);
+    const eye = CAMERA_TARGET.map(
+      (t, i) => t + (CAMERA_DIRECTION[i] / len) * this.cameraDistance,
+    );
     const up = [0, 1, 0];
 
-    return createLookAtMat4(eye, at, up, true);
+    return createLookAtMat4(eye, CAMERA_TARGET, up, true);
   }
 
   createProjectionMatrix() {
     const aspect = 1024 / 768;
-    return createPerspectiveMat4(Math.PI / 4, aspect, 0.1, 20);
+    return createPerspectiveMat4(Math.PI / 4, aspect, 0.1, 50);
   }
 
   draw(gpu) {
@@ -322,6 +333,14 @@ class Main {
       new URL("./Tiles074_1K-JPG_Color.jpg", import.meta.url),
     );
     this.scene = new Scene(this.gpu, coords, indices, floorTexture);
+    this.gpu.canvas.addEventListener(
+      "wheel",
+      (event) => {
+        event.preventDefault();
+        this.scene.zoom(event.deltaY);
+      },
+      { passive: false },
+    );
   }
 
   draw() {

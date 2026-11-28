@@ -16,28 +16,43 @@ import {
   multiplyMat4,
 } from "./lib/utils.js";
 
+import { createTableMesh } from "./lib/table-mesh.js";
+
+function createBunnyGeometry(coords, indices, color) {
+  const heds = new HalfEdgeDS();
+  heds.build(coords, indices);
+  for (const vertex of heds.vertices) {
+    vertex.color = color;
+  }
+  const [positions, colors, normals, triangles] = heds.getVBOs();
+  return { positions, colors, normals, indices: triangles };
+}
+
+function createTableGeometry(color) {
+  const { positions, normals, indices } = createTableMesh();
+  const colors = new Float32Array(positions.length);
+  for (let i = 0; i < colors.length; i += 4) {
+    colors.set(color, i);
+  }
+  return { positions, colors, normals, indices };
+}
+
 class Mesh {
-  constructor(gpu, program, position, coords, indices, color) {
-    this.angle = 2.4;
+  constructor(gpu, program, position, scale, geometry) {
     this.position = position;
+    this.scale = scale;
     this.program = program;
-    this.heds = new HalfEdgeDS();
-    this.heds.build(coords, indices);
-    for (const vertex of this.heds.vertices) {
-      vertex.color = color;
-    }
-    const [positions, colors, normals, triangles] = this.heds.getVBOs();
     this.shape = gpu.createShape({
-      buffers: [positions, colors, normals],
-      indices: triangles,
+      buffers: [geometry.positions, geometry.colors, geometry.normals],
+      indices: geometry.indices,
       indexFormat: "uint32",
-      vertexCount: this.heds.vertices.length,
+      vertexCount: geometry.positions.length / 4,
     });
     this.uniform = gpu.createUniform(program, new Float32Array(84));
   }
 
   createModelMatrix() {
-    const scale = createScaleMat4(3, 3, 3);
+    const scale = createScaleMat4(this.scale, this.scale, this.scale);
     const translate = createTranslationMat4(...this.position);
     return multiplyMat4(translate, scale);
   }
@@ -94,21 +109,26 @@ class Scene {
       ],
     });
 
+    const TABLE_TOP = 1.6;
+    const bunnyScale = 6;
+
+    
+    let bunnyMinY = Infinity;
+    for (let i = 1; i < coords.length; i += 4) {
+      bunnyMinY = Math.min(bunnyMinY, coords[i]);
+    }
+
     this.meshes = [
-      new Mesh(
-        gpu,
-        this.program,
-        [0, 0, 0],
-        coords,
-        indices,
-        [0.08, 0.65, 0.7, 1],
-      ),
+      new Mesh(gpu, this.program, [0, 0, 0], 1,
+        createTableGeometry([0.45, 0.85, 1, 1])),         
+      new Mesh(gpu, this.program, [0, TABLE_TOP - bunnyScale * bunnyMinY, 0], bunnyScale,
+        createBunnyGeometry(coords, indices, [1, 0.81, 0.88, 1])), 
     ];
   }
 
   createViewMatrix() {
-    const eye = [0, 1.2, 3];
-    const at = [0, 0, 0];
+    const eye = [0, 2.8, 6];
+    const at = [0, 1, 0];
     const up = [0, 1, 0];
 
     return createLookAtMat4(eye, at, up, true);
